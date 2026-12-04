@@ -48,3 +48,6 @@ gesture_dataset/
 *.pt
 config.py.bak*
 weapon_threat_split_analysis/
+
+# Token dei dispositivi (vedi device_secrets.example.json)
+device_secrets.json

@@ -849,9 +849,13 @@ def main():
 
     init_auto_cameras(cameras)
 
-    # 1. Connessione broker MQTT (una connessione condivisa). Se il broker non
-    #    è ancora raggiungibile (rete non pronta all'accensione) si ritenta in background.
-    mqtt_client = build_mqtt_client(retry=True)
+    # 1. Connessioni al broker MQTT: una per telecamera, ciascuna con il proprio token
+    #    (il broker lascia pubblicare a ogni telecamera solo sotto parco/<suo id>/).
+    #    Se il broker non è ancora raggiungibile (rete non pronta all'accensione)
+    #    si ritenta in background.
+    mqtt_clients = {
+        cam["device_id"]: build_mqtt_client(retry=True, device_id=cam["device_id"]) for cam in cameras
+    }
 
     os.makedirs("snapshots", exist_ok=True)
     os.makedirs(getattr(config, "VIDEO_CLIP_DIR", "clips"), exist_ok=True)
@@ -862,7 +866,7 @@ def main():
     last_cleanup_time = time.time()
 
     # 2. Avvio pipeline (una per telecamera, con modelli NPU dedicati)
-    pipelines = [CameraPipeline(cam, mqtt_client, index=i) for i, cam in enumerate(cameras)]
+    pipelines = [CameraPipeline(cam, mqtt_clients[cam["device_id"]], index=i) for i, cam in enumerate(cameras)]
     for p in pipelines:
         p.start()
 
@@ -872,7 +876,7 @@ def main():
     for p in pipelines:
         start_handshake_retry(p.device_id, stop_event, ready=p.camera_online)
     heartbeat_services = [
-        start_heartbeat(mqtt_client, device_id=p.device_id, is_active=p.camera_online) for p in pipelines
+        start_heartbeat(p.mqtt_client, device_id=p.device_id, is_active=p.camera_online) for p in pipelines
     ]
 
     window_name = getattr(config, "WINDOW_NAME", "TreeEyes - Vision Node")
@@ -955,9 +959,10 @@ def main():
         for hb in heartbeat_services:
             if hb is not None:
                 hb.stop()
-        if mqtt_client is not None:
-            mqtt_client.loop_stop()
-            mqtt_client.disconnect()
+        for mqtt_client in mqtt_clients.values():
+            if mqtt_client is not None:
+                mqtt_client.loop_stop()
+                mqtt_client.disconnect()
 
 
 if __name__ == "__main__":

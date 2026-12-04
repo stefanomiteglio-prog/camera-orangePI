@@ -141,8 +141,33 @@ HANDSHAKE_RETRY_SECONDS = 30
 
 # --- MQTT -----------------------------------------------------------------
 MQTT_ENABLED = True                  # Imposta a False per disabilitare MQTT (test offline)
-MQTT_BROKER_HOST = "192.168.88.10"    # Indirizzo del broker Mosquitto
-MQTT_BROKER_PORT = 1883
+MQTT_BROKER_HOST = "192.168.88.10"    # Indirizzo del broker Mosquitto (deve comparire nel certificato del broker)
+# TLS verso il broker (MQTTS). Con True: porta 8883 e verifica del broker con la CA
+# privata del server (copiare mosquitto/certs/ca.crt del backend qui come mqtt_ca.crt).
+MQTT_TLS = False
+MQTT_BROKER_PORT = 8883 if MQTT_TLS else 1883
+MQTT_CA_CERT = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "mqtt_ca.crt")
+
+# --- Token dei dispositivi ----------------------------------------------
+# Ogni telecamera si autentica con il PROPRIO token "te_..." (webapp: Amministrazione
+# -> Registrazione -> Token dei dispositivi), sia verso il broker MQTT (utente =
+# device_id, password = token) sia verso le API HTTP (Authorization: Bearer).
+# I token NON stanno in questo file (è versionato): vanno in device_secrets.json
+# accanto a config.py, escluso da git. Formato in device_secrets.example.json.
+# Una telecamera senza token usa ancora il vecchio X-MAC-Address e il broker anonimo,
+# finché il server li accetta.
+_SECRETS_PATH = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "device_secrets.json")
+try:
+    import json as _json
+    with open(_SECRETS_PATH, encoding="utf-8") as _f:
+        DEVICE_TOKENS = dict(_json.load(_f).get("device_tokens", {}))
+except FileNotFoundError:
+    DEVICE_TOKENS = {}
+
+
+def device_token(device_id):
+    """Token della telecamera, o None se non ancora assegnato."""
+    return DEVICE_TOKENS.get(device_id) or None
 # Topic conforme allo standard Parco: parco/<DEVICE_ID>/camera (oppure parco/<DEVICE_ID>/events)
 MQTT_TOPIC = f"parco/{DEVICE_ID}/camera"
 # Topic heartbeat periodico per segnalare stato online: parco/<DEVICE_ID>/heartbeat

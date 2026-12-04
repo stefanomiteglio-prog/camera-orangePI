@@ -20,12 +20,27 @@ from logger import logger
 # HTTP REST BACKEND CLIENT
 # ============================================================
 
+def _auth_headers(device_id: str) -> dict:
+    """
+    Header di autenticazione della telecamera verso il backend.
+
+    Con il token (config.device_token) si usa "Authorization: Bearer te_...": l'id da
+    solo non è un segreto. X-MAC-Address resta per i backend che non conoscono ancora
+    i token; se ci sono entrambi il backend verifica che indichino lo stesso device.
+    """
+    headers = {"X-MAC-Address": device_id}
+    token = config.device_token(device_id) if hasattr(config, "device_token") else None
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
 def verify_handshake(device_id: Optional[str] = None, backend_url: Optional[str] = None) -> bool:
     """
     Verifica all'avvio che la telecamera sia registrata ed attiva a sistema.
 
     Endpoint: GET /devices/me (oppure GET /api/vision/me)
-    Header: X-MAC-Address: <TUO_MAC_ADDRESS>
+    Header: Authorization: Bearer <token> (+ X-MAC-Address)
     """
     result, last_error = _try_handshake(device_id, backend_url)
     if result is None:
@@ -44,7 +59,7 @@ def _try_handshake(device_id: Optional[str] = None, backend_url: Optional[str] =
     """
     mac = device_id or config.DEVICE_ID
     base_url = backend_url or getattr(config, "BACKEND_HTTP_URL", f"http://{config.BACKEND_HTTP_HOST}:{config.BACKEND_HTTP_PORT}")
-    headers = {"X-MAC-Address": mac}
+    headers = _auth_headers(mac)
     timeout = getattr(config, "HTTP_TIMEOUT_SECONDS", 10)
 
     # Lista degli endpoint da testare (/devices/me e fallback a /api/vision/me)
@@ -71,10 +86,16 @@ def _try_handshake(device_id: Optional[str] = None, backend_url: Optional[str] =
                 )
                 return True, None
             elif resp.status_code == 401:
-                logger.error(
-                    f"Handshake fallito (HTTP 401 Unauthorized): "
-                    f"Il MAC address '{mac}' non è censito nel database del backend!"
-                )
+                if "Authorization" in headers:
+                    logger.error(
+                        f"Handshake fallito (HTTP 401 Unauthorized): il token di '{mac}' "
+                        f"non è valido o è stato revocato (device_secrets.json)."
+                    )
+                else:
+                    logger.error(
+                        f"Handshake fallito (HTTP 401 Unauthorized): '{mac}' senza token in "
+                        f"device_secrets.json, oppure non censito nel database del backend."
+                    )
                 return False, None
             elif resp.status_code == 403:
                 logger.error(
@@ -138,14 +159,14 @@ def upload_snapshot(frame_or_path: Any, device_id: Optional[str] = None) -> Opti
     Carica il frame JPG dell'evento sul backend per renderlo visibile nella dashboard.
 
     Endpoint: POST /api/vision/snapshot
-    Header: X-MAC-Address: <TUO_MAC_ADDRESS>
+    Header: Authorization: Bearer <token> (+ X-MAC-Address)
     Content-Type: multipart/form-data
     Body: file binario immagine con chiave 'file' (es. snapshot.jpg)
     Ritorna: URL pubblico della foto salvata (da inserire in 'frame_url' MQTT), oppure None in caso di errore.
     """
     mac = device_id or config.DEVICE_ID
     url = getattr(config, "BACKEND_SNAPSHOT_URL", f"{config.BACKEND_HTTP_URL}/api/vision/snapshot")
-    headers = {"X-MAC-Address": mac}
+    headers = _auth_headers(mac)
     timeout = getattr(config, "HTTP_TIMEOUT_SECONDS", 10)
 
     try:
@@ -190,13 +211,13 @@ def upload_video_clip(clip_path: str, reason: str = "alert", device_id: Optional
     Carica la clip video MP4 registrata sul backend.
 
     Endpoint: POST /api/vision/clip
-    Header: X-MAC-Address: <TUO_MAC_ADDRESS>
+    Header: Authorization: Bearer <token> (+ X-MAC-Address)
     Content-Type: multipart/form-data
     Body: file video con chiave 'file' (es. clip.mp4)
     """
     mac = device_id or config.DEVICE_ID
     url = getattr(config, "BACKEND_CLIP_URL", getattr(config, "BACKEND_VIDEO_UPLOAD_URL", f"{config.BACKEND_HTTP_URL}/api/vision/clip"))
-    headers = {"X-MAC-Address": mac}
+    headers = _auth_headers(mac)
     timeout = getattr(config, "HTTP_TIMEOUT_SECONDS", 20)
 
     if not os.path.isfile(clip_path):
@@ -233,15 +254,17 @@ def upload_video_clip(clip_path: str, reason: str = "alert", device_id: Optional
 # MQTT
 # ============================================================
 
-def build_mqtt_client(client_id: Optional[str] = None, retry: bool = False):
+def build_mqtt_client(client_id: Optional[str] = None, retry: bool = False, device_id: Optional[str] = None):
     """
     Crea e connette il client MQTT della Vision Node.
 
-    Una sola connessione è condivisa da tutte le telecamere: ciascuna pubblica
-    poi sul proprio topic (parco/<device_id>/camera). Per questo il client_id
-    NON è più il device_id di una singola telecamera, ma un identificativo unico
-    del nodo (config.MQTT_CLIENT_ID), evitando che due connessioni con lo stesso
-    client_id si sconnettano a vicenda.
+    Con device_id la connessione è QUELLA telecamera: utente = device_id e password =
+    il suo token (config.device_token). Il broker le permette di pubblicare solo sotto
+    parco/<device_id>/..., quindi ogni telecamera ha la propria connessione, con
+    client_id "<MQTT_CLIENT_ID>-<device_id>" (due connessioni con lo stesso client_id
+    si sconnetterebbero a vicenda). Senza token, o senza device_id (script di test),
+    valgono MQTT_USERNAME/MQTT_PASSWORD di config, se presenti.
+    Con config.MQTT_TLS la connessione è cifrata e il broker è verificato con MQTT_CA_CERT.
 
     Con retry=True, se il broker non è raggiungibile il client viene restituito
     comunque e paho ritenta la connessione in background (es. rete non ancora
@@ -251,7 +274,8 @@ def build_mqtt_client(client_id: Optional[str] = None, retry: bool = False):
         logger.warning("MQTT disabilitato in config.py (modalità offline).")
         return None
 
-    cid = client_id or getattr(config, "MQTT_CLIENT_ID", "treeeyes-vision-node")
+    base_cid = getattr(config, "MQTT_CLIENT_ID", "treeeyes-vision-node")
+    cid = client_id or (f"{base_cid}-{device_id}" if device_id else base_cid)
 
     try:
         client = mqtt.Client(
@@ -265,8 +289,25 @@ def build_mqtt_client(client_id: Optional[str] = None, retry: bool = False):
             protocol=mqtt.MQTTv5,
         )
 
-    mqtt_username = getattr(config, "MQTT_USERNAME", None)
-    mqtt_password = getattr(config, "MQTT_PASSWORD", None)
+    token = config.device_token(device_id) if device_id and hasattr(config, "device_token") else None
+    if token:
+        mqtt_username, mqtt_password = device_id, token
+    else:
+        mqtt_username = getattr(config, "MQTT_USERNAME", None)
+        mqtt_password = getattr(config, "MQTT_PASSWORD", None)
+        if device_id:
+            logger.warning(
+                f"Nessun token per '{device_id}' in device_secrets.json: connessione MQTT "
+                f"senza credenziali del device (rifiutata quando il broker richiede l'autenticazione)."
+            )
+
+    if getattr(config, "MQTT_TLS", False):
+        ca = getattr(config, "MQTT_CA_CERT", None)
+        if not ca or not os.path.exists(ca):
+            # Mai TLS senza verificare il broker: cifrerebbe verso chiunque risponda
+            logger.error(f"MQTT_TLS attivo ma la CA del broker non c'è ({ca}): MQTT disattivato.")
+            return None
+        client.tls_set(ca_certs=ca)
 
     if mqtt_username and mqtt_password:
         client.username_pw_set(

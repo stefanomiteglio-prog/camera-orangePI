@@ -304,6 +304,22 @@ Snapshot e clip vanno a `https://<API_DOMAIN>` (Caddy sul server). La root CA
 locale di Caddy (`<dati caddy>/pki/authorities/local/root.crt`) va copiata nel
 progetto come `caddy_root.crt` (non versionato) per la verifica del certificato.
 
+### Token delle telecamere e MQTT sicuro
+
+Ogni telecamera (`device_id` in `config.CAMERAS`) ha un suo token `te_...`, generato
+dalla webapp (Amministrazione → Registrazione → Token dei dispositivi) e mostrato una
+sola volta. Va in `device_secrets.json` (non versionato; modello in
+`device_secrets.example.json`). Con il token:
+
+- le API HTTP ricevono `Authorization: Bearer <token>` (più il vecchio `X-MAC-Address`);
+- ogni telecamera apre la **propria** connessione MQTT con utente = `device_id` e
+  password = token, e può pubblicare solo sotto `parco/<device_id>/...`.
+
+Senza token si torna al comportamento di prima (solo `X-MAC-Address`, broker anonimo),
+finché il server lo accetta. Per l'MQTT su TLS: `MQTT_TLS = True` in `config.py` (porta
+8883) e la CA del broker copiata come `mqtt_ca.crt`. Piano completo nel backend:
+`docs/mqtt-tls.md`.
+
 
 ## Rilevamento coltelli e armi
 
