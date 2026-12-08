@@ -142,10 +142,11 @@ HANDSHAKE_RETRY_SECONDS = 30
 # --- MQTT -----------------------------------------------------------------
 MQTT_ENABLED = True                  # Imposta a False per disabilitare MQTT (test offline)
 MQTT_BROKER_HOST = "192.168.88.10"    # Indirizzo del broker Mosquitto (deve comparire nel certificato del broker)
-# TLS verso il broker (MQTTS). Con True: porta 8883 e verifica del broker con la CA
-# privata del server (copiare mosquitto/certs/ca.crt del backend qui come mqtt_ca.crt).
-MQTT_TLS = False
-MQTT_BROKER_PORT = 8883 if MQTT_TLS else 1883
+# Il broker accetta solo la 8883: TLS verificato con la CA privata del server (copiare
+# mosquitto/certs/ca.crt del backend qui come mqtt_ca.crt) e login con id + token.
+# Senza mqtt_ca.crt la telecamera non si collega al broker (mai TLS senza verifica).
+MQTT_TLS = True
+MQTT_BROKER_PORT = 8883
 MQTT_CA_CERT = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "mqtt_ca.crt")
 
 # --- Token dei dispositivi ----------------------------------------------
@@ -154,8 +155,8 @@ MQTT_CA_CERT = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "mqtt
 # device_id, password = token) sia verso le API HTTP (Authorization: Bearer).
 # I token NON stanno in questo file (è versionato): vanno in device_secrets.json
 # accanto a config.py, escluso da git. Formato in device_secrets.example.json.
-# Una telecamera senza token usa ancora il vecchio X-MAC-Address e il broker anonimo,
-# finché il server li accetta.
+# Una telecamera senza token non può né collegarsi al broker né usare le API: il
+# server non accetta più il solo device_id, che è pubblico.
 _SECRETS_PATH = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "device_secrets.json")
 try:
     import json as _json

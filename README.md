@@ -311,14 +311,17 @@ dalla webapp (Amministrazione → Registrazione → Token dei dispositivi) e mos
 sola volta. Va in `device_secrets.json` (non versionato; modello in
 `device_secrets.example.json`). Con il token:
 
-- le API HTTP ricevono `Authorization: Bearer <token>` (più il vecchio `X-MAC-Address`);
+- le API HTTP ricevono `Authorization: Bearer <token>`;
 - ogni telecamera apre la **propria** connessione MQTT con utente = `device_id` e
   password = token, e può pubblicare solo sotto `parco/<device_id>/...`.
 
-Senza token si torna al comportamento di prima (solo `X-MAC-Address`, broker anonimo),
-finché il server lo accetta. Per l'MQTT su TLS: `MQTT_TLS = True` in `config.py` (porta
-8883) e la CA del broker copiata come `mqtt_ca.crt`. Piano completo nel backend:
-`docs/mqtt-tls.md`.
+Token e TLS sono **obbligatori**: il server non accetta più il solo `device_id` (né
+`X-MAC-Address`) e il broker ha solo la porta 8883 in TLS. Una telecamera senza token
+non si collega al broker e le sue richieste HTTP ricevono 401 (lo dicono i log).
+Serve anche la CA del broker copiata come `mqtt_ca.crt` accanto a `config.py`: senza,
+MQTT resta spento (mai TLS senza verificare il broker). Proteggere i token:
+`chmod 600 device_secrets.json`. Passi completi nel backend:
+`docs/deploy-server-ubuntu.md`.
 
 
 ## Rilevamento coltelli e armi

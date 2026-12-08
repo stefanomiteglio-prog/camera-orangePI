@@ -24,15 +24,15 @@ def _auth_headers(device_id: str) -> dict:
     """
     Header di autenticazione della telecamera verso il backend.
 
-    Con il token (config.device_token) si usa "Authorization: Bearer te_...": l'id da
-    solo non è un segreto. X-MAC-Address resta per i backend che non conoscono ancora
-    i token; se ci sono entrambi il backend verifica che indichino lo stesso device.
+    Solo "Authorization: Bearer te_..." (config.device_token): l'id da solo non è un
+    segreto e il backend non lo accetta. Senza token le richieste partono senza
+    credenziali e il backend risponde 401.
     """
-    headers = {"X-MAC-Address": device_id}
     token = config.device_token(device_id) if hasattr(config, "device_token") else None
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    return headers
+    if not token:
+        logger.error(f"Nessun token per '{device_id}' in device_secrets.json: il backend rifiuterà la richiesta.")
+        return {}
+    return {"Authorization": f"Bearer {token}"}
 
 
 def verify_handshake(device_id: Optional[str] = None, backend_url: Optional[str] = None) -> bool:
@@ -40,7 +40,7 @@ def verify_handshake(device_id: Optional[str] = None, backend_url: Optional[str]
     Verifica all'avvio che la telecamera sia registrata ed attiva a sistema.
 
     Endpoint: GET /devices/me (oppure GET /api/vision/me)
-    Header: Authorization: Bearer <token> (+ X-MAC-Address)
+    Header: Authorization: Bearer <token>
     """
     result, last_error = _try_handshake(device_id, backend_url)
     if result is None:
@@ -94,7 +94,7 @@ def _try_handshake(device_id: Optional[str] = None, backend_url: Optional[str] =
                 else:
                     logger.error(
                         f"Handshake fallito (HTTP 401 Unauthorized): '{mac}' senza token in "
-                        f"device_secrets.json, oppure non censito nel database del backend."
+                        f"device_secrets.json."
                     )
                 return False, None
             elif resp.status_code == 403:
@@ -159,7 +159,7 @@ def upload_snapshot(frame_or_path: Any, device_id: Optional[str] = None) -> Opti
     Carica il frame JPG dell'evento sul backend per renderlo visibile nella dashboard.
 
     Endpoint: POST /api/vision/snapshot
-    Header: Authorization: Bearer <token> (+ X-MAC-Address)
+    Header: Authorization: Bearer <token>
     Content-Type: multipart/form-data
     Body: file binario immagine con chiave 'file' (es. snapshot.jpg)
     Ritorna: URL pubblico della foto salvata (da inserire in 'frame_url' MQTT), oppure None in caso di errore.
@@ -211,7 +211,7 @@ def upload_video_clip(clip_path: str, reason: str = "alert", device_id: Optional
     Carica la clip video MP4 registrata sul backend.
 
     Endpoint: POST /api/vision/clip
-    Header: Authorization: Bearer <token> (+ X-MAC-Address)
+    Header: Authorization: Bearer <token>
     Content-Type: multipart/form-data
     Body: file video con chiave 'file' (es. clip.mp4)
     """
@@ -262,8 +262,9 @@ def build_mqtt_client(client_id: Optional[str] = None, retry: bool = False, devi
     il suo token (config.device_token). Il broker le permette di pubblicare solo sotto
     parco/<device_id>/..., quindi ogni telecamera ha la propria connessione, con
     client_id "<MQTT_CLIENT_ID>-<device_id>" (due connessioni con lo stesso client_id
-    si sconnetterebbero a vicenda). Senza token, o senza device_id (script di test),
-    valgono MQTT_USERNAME/MQTT_PASSWORD di config, se presenti.
+    si sconnetterebbero a vicenda). Una telecamera senza token non si collega: il
+    broker rifiuta i client anonimi. Senza device_id (script di test) valgono
+    MQTT_USERNAME/MQTT_PASSWORD di config, se presenti.
     Con config.MQTT_TLS la connessione è cifrata e il broker è verificato con MQTT_CA_CERT.
 
     Con retry=True, se il broker non è raggiungibile il client viene restituito
@@ -292,16 +293,20 @@ def build_mqtt_client(client_id: Optional[str] = None, retry: bool = False, devi
     token = config.device_token(device_id) if device_id and hasattr(config, "device_token") else None
     if token:
         mqtt_username, mqtt_password = device_id, token
+    elif device_id:
+        logger.error(
+            f"Nessun token per '{device_id}' in device_secrets.json: MQTT disattivato per questa "
+            f"telecamera (il broker accetta solo id + token). Generarlo in webapp: "
+            f"Amministrazione -> Registrazione -> Token dei dispositivi."
+        )
+        return None
     else:
         mqtt_username = getattr(config, "MQTT_USERNAME", None)
         mqtt_password = getattr(config, "MQTT_PASSWORD", None)
-        if device_id:
-            logger.warning(
-                f"Nessun token per '{device_id}' in device_secrets.json: connessione MQTT "
-                f"senza credenziali del device (rifiutata quando il broker richiede l'autenticazione)."
-            )
 
-    if getattr(config, "MQTT_TLS", False):
+    if not getattr(config, "MQTT_TLS", True):
+        logger.warning("MQTT_TLS = False: il broker del server accetta solo TLS sulla 8883.")
+    else:
         ca = getattr(config, "MQTT_CA_CERT", None)
         if not ca or not os.path.exists(ca):
             # Mai TLS senza verificare il broker: cifrerebbe verso chiunque risponda
